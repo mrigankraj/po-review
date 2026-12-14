@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { quote } from "../../../logic/fixtures";
 import { activeRule } from "../../../logic/rules";
@@ -20,6 +21,7 @@ export async function POST(request: Request) {
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return fail(503, "Draft service is not configured");
+
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
   let body: unknown;
@@ -36,8 +38,14 @@ export async function POST(request: Request) {
     return fail(400, "This order does not need review");
   }
 
-  const generationConfig: Record<string, unknown> = { temperature: 0.3, maxOutputTokens: 400 };
-  if (model.includes("2.5")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.3,
+    maxOutputTokens: 400,
+  };
+
+  if (model.includes("2.5")) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -47,25 +55,54 @@ export async function POST(request: Request) {
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-          contents: [{ role: "user", parts: [{ text: buildPrompt(po, quote) }] }],
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: buildPrompt(po, quote) }],
+            },
+          ],
           generationConfig,
         }),
         signal: controller.signal,
       },
     );
 
-    if (!res.ok) return fail(502, `Provider returned ${res.status}`);
+    if (!res.ok) {
+      const errorBody = await res.text();
+
+      console.error("Gemini API error:", {
+        status: res.status,
+        model,
+        body: errorBody,
+      });
+
+      return fail(502, `Provider returned ${res.status}`);
+    }
 
     const data = await res.json();
-    const parts: { text?: string }[] = data?.candidates?.[0]?.content?.parts ?? [];
-    const note = parts.map((p) => p.text ?? "").join("").trim();
-    if (!note) return fail(502, "Provider returned no text");
+    const parts: { text?: string }[] =
+      data?.candidates?.[0]?.content?.parts ?? [];
 
-    return NextResponse.json({ note, poId: po.poId, version: po.version });
-  } catch {
+    const note = parts.map((p) => p.text ?? "").join("").trim();
+
+    if (!note) {
+      console.error("Gemini returned no text:", JSON.stringify(data));
+      return fail(502, "Provider returned no text");
+    }
+
+    return NextResponse.json({
+      note,
+      poId: po.poId,
+      version: po.version,
+    });
+  } catch (error) {
+    console.error("Gemini request failed:", error);
     return fail(502, "Provider request failed");
   } finally {
     clearTimeout(timer);
